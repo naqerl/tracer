@@ -112,7 +112,7 @@ templ AppFormPage(p AppFormProps) {
 				<div class="mt-8 pt-6 border-t border-bg-secondary/70">
 					<button
 						hx-delete={ "/panel/collectors/" + p.Collector + "/apps/" + p.EditApp }
-						hx-confirm={ "Delete app '" + p.EditApp + "'?" }
+						hx-confirm={ "Delete app '" + p.EditApp + "' and its stored logs?" }
 						class="text-sm text-red-500 hover:text-red-400 transition-colors"
 						title="Delete app"
 					>

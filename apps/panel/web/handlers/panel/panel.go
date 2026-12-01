@@ -1871,22 +1871,32 @@ func (h *handler) deleteApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	collectorName := r.PathValue("collector")
+	if err := domain.ValidateCollectorName(collectorName); err != nil {
+		http.Error(w, "invalid collector name", http.StatusBadRequest)
+		return
+	}
+	appName := r.PathValue("app")
+	if err := domain.ValidateAppName(appName); err != nil {
+		http.Error(w, "invalid app name", http.StatusBadRequest)
+		return
+	}
 	if !h.canModifyCollector(r.Context(), user, collectorName) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
-	appName := r.PathValue("app")
-
-	if err := h.svc.DeleteCollectorApp(r.Context(), collectorName, appName); err != nil {
+	_, err = h.svc.DeleteCollectorApp(r.Context(), collectorName, appName)
+	switch {
+	case errors.Is(err, panelsvc.ErrCollectorNotFound):
+		http.Error(w, "Collector not found", http.StatusNotFound)
+	case err != nil:
 		slog.Error("Failed to delete app", "error", err, "collector", collectorName, "app", appName)
 		http.Error(w, "Failed to delete app", http.StatusInternalServerError)
-		return
+	default:
+		// Redirect back to the collector page after deletion.
+		w.Header().Set("HX-Redirect", fmt.Sprintf("/panel/collectors/%s", collectorName))
+		w.WriteHeader(http.StatusNoContent)
 	}
-
-	// Redirect back to the collector page after deletion.
-	w.Header().Set("HX-Redirect", fmt.Sprintf("/panel/collectors/%s", collectorName))
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) getInstallScript(w http.ResponseWriter, r *http.Request) {

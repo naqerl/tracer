@@ -22,6 +22,7 @@ import (
 	"tracer/apps/panel/internal/domain"
 	authsvc "tracer/apps/panel/internal/services/auth"
 	ingestsvc "tracer/apps/panel/internal/services/ingest"
+	notifysvc "tracer/apps/panel/internal/services/notify"
 	usersvc "tracer/apps/panel/internal/services/user"
 	"tracer/apps/panel/internal/testutil"
 	"tracer/libs/types"
@@ -3046,6 +3047,7 @@ type fakeConfigPusher struct {
 	mu         sync.Mutex
 	pushedTo   string
 	pushedJSON string
+	pushes     int
 }
 
 func (f *fakeConfigPusher) PushCollectorConfig(collector, configJSON string) {
@@ -3053,6 +3055,15 @@ func (f *fakeConfigPusher) PushCollectorConfig(collector, configJSON string) {
 	defer f.mu.Unlock()
 	f.pushedTo = collector
 	f.pushedJSON = configJSON
+	f.pushes++
+}
+
+type panelTestNotifier struct{}
+
+func (panelTestNotifier) Type() string { return "test" }
+func (panelTestNotifier) Name() string { return "test" }
+func (panelTestNotifier) Notify(notifysvc.Notification) error {
+	return nil
 }
 
 func TestSaveCollectorConfigPushesToConnectedCollectors(t *testing.T) {
@@ -3118,8 +3129,12 @@ func TestDeleteCollectorApp(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 
-	if err := svc.DeleteCollectorApp(ctx, "del-collector", "remove"); err != nil {
+	result, err := svc.DeleteCollectorApp(ctx, "del-collector", "remove")
+	if err != nil {
 		t.Fatalf("delete app: %v", err)
+	}
+	if !result.Removed {
+		t.Fatal("first delete reported the app was already absent")
 	}
 
 	stored, err := svc.FetchCollectorConfig(ctx, "del-collector")
@@ -3148,9 +3163,143 @@ func TestDeleteCollectorApp(t *testing.T) {
 
 	pusher.mu.Lock()
 	pushed := pusher.pushedJSON
+	pushes := pusher.pushes
 	pusher.mu.Unlock()
 	if strings.Contains(pushed, "remove") {
 		t.Fatalf("pusher received config still containing removed app: %s", pushed)
+	}
+
+	result, err = svc.DeleteCollectorApp(ctx, "del-collector", "remove")
+	if err != nil {
+		t.Fatalf("second delete: %v", err)
+	}
+	if result.Removed {
+		t.Fatal("second delete reported removing the app again")
+	}
+	if result.AccessGrants != 0 || result.Subscriptions != 0 {
+		t.Fatalf("second delete reported removed references: %+v", result)
+	}
+	pusher.mu.Lock()
+	pushesAfter := pusher.pushes
+	pusher.mu.Unlock()
+	if pushesAfter != pushes {
+		t.Fatalf("second delete pushed the config %d more times, want no push", pushesAfter-pushes)
+	}
+}
+
+func TestDeleteCollectorAppUnknownCollector(t *testing.T) {
+	svc, _, _, _, _ := setupTestService(t)
+
+	_, err := svc.DeleteCollectorApp(t.Context(), "nope", "app")
+	if !errors.Is(err, ErrCollectorNotFound) {
+		t.Fatalf("DeleteCollectorApp error = %v, want ErrCollectorNotFound", err)
+	}
+	exists, err := svc.CollectorExists("nope")
+	if err != nil {
+		t.Fatalf("check collector existence: %v", err)
+	}
+	if exists {
+		t.Fatal("deleting on an unknown collector created it")
+	}
+}
+
+func TestDeleteCollectorAppWithoutStoredConfig(t *testing.T) {
+	svc, _, _, collectorName, appName := setupTestService(t)
+
+	result, err := svc.DeleteCollectorApp(t.Context(), collectorName, appName)
+	if err != nil {
+		t.Fatalf("DeleteCollectorApp without stored config: %v", err)
+	}
+	if result.Removed {
+		t.Fatal("delete reported removing an app that had no stored config")
+	}
+	stored, err := svc.FetchCollectorConfig(t.Context(), collectorName)
+	if err != nil {
+		t.Fatalf("fetch config: %v", err)
+	}
+	if stored != "" {
+		t.Fatalf("delete created a stored config: %s", stored)
+	}
+}
+
+func TestDeleteCollectorAppRemovesExactPanelReferences(t *testing.T) {
+	svc, panelDB, userID, collectorName, appName := setupTestService(t)
+	ctx := t.Context()
+
+	cfg := types.CollectorConfig{}
+	if err := cfg.AddApp(appName, types.SourceSpec{
+		Type:   "journalctl",
+		Params: map[string]string{"unit": appName + ".service"},
+	}, types.ParserSpec{
+		Type:   "json",
+		Params: map[string]string{"level_field": "level", "message_field": "msg", "timestamp_field": "time", "timestamp_format": "2006-01-02T15:04:05"},
+	}); err != nil {
+		t.Fatalf("add app: %v", err)
+	}
+	raw, err := json.Marshal(&cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	if err := svc.SaveCollectorConfig(ctx, collectorName, string(raw)); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	if err := svc.userSvc.GrantAccess(ctx, userID, usersvc.AppAccess{
+		CollectorName: collectorName,
+		AppName:       "*",
+	}); err != nil {
+		t.Fatalf("grant wildcard access: %v", err)
+	}
+
+	notifySvc := notifysvc.New(panelDB, svc.userSvc, svc.dbManager, map[string]notifysvc.FromRawJSON{
+		"test": func(_, _ string) (notifysvc.Notifier, error) { return panelTestNotifier{}, nil },
+	})
+	notifierID, err := notifySvc.Add(ctx, domain.System{}, notifysvc.AddNotifierRequest{
+		UserID: userID,
+		Name:   "alerts",
+		Type:   "test",
+		Config: "{}",
+	})
+	if err != nil {
+		t.Fatalf("add notifier: %v", err)
+	}
+	if err := notifySvc.SetSubscriptions(ctx, domain.System{}, notifierID, []notifysvc.Subscription{
+		{CollectorName: collectorName, AppName: appName},
+		{CollectorName: collectorName, AppName: "*"},
+	}); err != nil {
+		t.Fatalf("set subscriptions: %v", err)
+	}
+
+	result, err := svc.DeleteCollectorApp(ctx, collectorName, appName)
+	if err != nil {
+		t.Fatalf("DeleteCollectorApp: %v", err)
+	}
+	if !result.Removed {
+		t.Fatal("delete did not report removing the app")
+	}
+	if result.AccessGrants != 1 || result.Subscriptions != 1 {
+		t.Fatalf("removed references = %+v, want one grant and one subscription", result)
+	}
+
+	access, err := svc.userSvc.FindAccessPolicy(ctx, userID)
+	if err != nil {
+		t.Fatalf("find access policy: %v", err)
+	}
+	for _, app := range access.Apps {
+		if app.AppName == appName {
+			t.Fatalf("exact access grant survived deletion: %+v", app)
+		}
+	}
+	if !access.AllowedTo(collectorName, "") {
+		t.Fatal("wildcard access grant was removed with the app")
+	}
+
+	subs, err := notifySvc.GetSubscriptions(ctx, domain.System{}, notifierID)
+	if err != nil {
+		t.Fatalf("get subscriptions: %v", err)
+	}
+	if len(subs) != 1 || subs[0].CollectorName != collectorName || subs[0].AppName != "*" {
+		t.Fatalf("subscriptions = %+v, want only the wildcard", subs)
 	}
 }
 
