@@ -15,7 +15,7 @@ Demo: [tracer.naqel.com](https://tracer.naqel.com) &middot; Landing: [naqerl.com
 - **Telegram & ntfy.sh notifications** &mdash; per-user notifier configuration with wildcard subscriptions that also carry resource, uptime and lifecycle alerts; enable/disable without deleting, multiple notifiers per user
 - **Resource monitoring** &mdash; collects CPU, RAM, and disk usage from each collector; real-time status on the dashboard
 - **API access for agents** &mdash; collector API keys for machine-to-machine auth, per-user API keys for scripted access, both with per-key revocation
-- **MCP server for AI agents** &mdash; the panel serves a Model Context Protocol endpoint at `/mcp`, so Claude Desktop, Cursor and MCP Inspector can query it as read-only tools (plus one app-creation tool) using a per-user API key
+- **MCP server for AI agents** &mdash; the panel serves a Model Context Protocol endpoint at `/mcp`, so Claude Desktop, Cursor and MCP Inspector can query it as read-only tools (plus app-creation and app-deletion tools) using a per-user API key
 - **Multiple log formats** &mdash; JSON with customizable field mappings, Go slog text, user-defined regex, journalctl
 - **Per-app SQLite databases** &mdash; WAL mode, automatic retention cleanup (default: 90 days), configurable sample rate for non-error logs (default: 10%; errors always 100%)
 - **Panel-driven collector config** &mdash; collectors are configured entirely from the panel UI; config is pushed over the live WebSocket and hot-reloads with no local files
@@ -165,7 +165,7 @@ Create a key in **Settings &rarr; API Keys** and copy the plaintext (it is shown
 inherits that user's app permissions: an admin key sees every collector and app, a regular user's key
 sees only the apps assigned to that user.
 
-A panel started with `-no-auth` (the public demo) has no keys to check, so MCP works there without one. `create_app` is refused in that mode, so **MCP** is read-only on the demo — the demo's web UI has its own, wider write exemptions.
+A panel started with `-no-auth` (the public demo) has no keys to check, so MCP works there without one. `create_app` and `delete_app` are refused in that mode, so **MCP** is read-only on the demo — the demo's web UI has its own, wider write exemptions.
 
 ### Tools
 
@@ -185,7 +185,8 @@ groups (`all`, `error`, `warn`, `info`; default `error`).
 | `get_log_group` | One group's message, level and count |
 | `log_group_entries` | The individual entries inside a group (50 per page, `offset` to page) |
 | `get_log` | One entry in full, with trace id and context |
-| `create_app` | Add an app to a collector — the only write tool |
+| `create_app` | Add an app to a collector |
+| `delete_app` | Delete an app, its stored logs and its exact notifier/access references |
 
 ### Write tools
 
@@ -200,6 +201,15 @@ sets how often the check runs (default `30s`), and `alert_delay` (a Go duration 
 collector's defaults, and a command check takes only `timeout`. It is refused when the panel runs with
 `-no-auth` (demo mode), and otherwise needs a user who may modify that collector. Everything else
 reads only.
+
+runs with `-no-auth` (demo mode), and otherwise needs a user who may modify that collector.
+
+`delete_app` removes an app's definition, its store at
+`<dataDir>/collectors/<collector>/apps/<name>.db` with all logs, lifecycle and health history, and the
+exact notifier subscriptions and access grants for that collector/app; wildcard rows are kept. It is
+idempotent: deleting an app that is already gone reports that and changes nothing. Like
+`create_app`, it is refused in demo mode and needs a user who may modify the collector. Everything
+else reads only.
 
 A command health check is useful for a dependency that has no HTTP endpoint. For example, to watch a
 Postgres replica from the collector host:

@@ -75,11 +75,11 @@ func TestToolList(t *testing.T) {
 	for _, tool := range res.Tools {
 		readOnly[tool.Name] = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	}
-	if len(readOnly) != 17 {
-		t.Fatalf("listed %d tools, want 16: %v", len(readOnly), readOnly)
+	if len(readOnly) != 18 {
+		t.Fatalf("listed %d tools, want 18: %v", len(readOnly), readOnly)
 	}
 	for name, only := range readOnly {
-		if name == "create_app" || name == "create_notifier" || name == "add_notifier_subscription" || name == "remove_notifier_subscription" || name == "delete_notifier" {
+		if name == "create_app" || name == "delete_app" || name == "create_notifier" || name == "add_notifier_subscription" || name == "remove_notifier_subscription" || name == "delete_notifier" {
 			if only {
 				t.Errorf("%s is marked read-only", name)
 			}
@@ -227,6 +227,134 @@ func TestCreateAppNeedsPermission(t *testing.T) {
 	}
 }
 
+func TestDeleteAppWritesWithPermission(t *testing.T) {
+	e := newEndpoint(t, false)
+	session := e.connect(t, e.userKey(t, e.admin.ID, "mcp"))
+
+	created := callTool(t, session, "create_app", map[string]any{
+		"collector": "demo", "name": "deletable", "url": "http://127.0.0.1:1/healthz",
+	})
+	if created.IsError {
+		t.Fatalf("create_app reported an error: %s", contentText(t, created))
+	}
+
+	res := callTool(t, session, "delete_app", map[string]any{"collector": "demo", "name": "deletable"})
+	if res.IsError {
+		t.Fatalf("delete_app reported an error: %s", contentText(t, res))
+	}
+	if text := contentText(t, res); !strings.Contains(text, "Deleted app") || !strings.Contains(text, "deletable") {
+		t.Errorf("delete_app = %q, want it to name the deleted app", text)
+	}
+
+	raw, err := e.panelSvc.FetchCollectorConfig(t.Context(), "demo")
+	if err != nil {
+		t.Fatalf("fetch config: %v", err)
+	}
+	if strings.Contains(raw, "deletable") {
+		t.Fatalf("config still contains the deleted app: %s", raw)
+	}
+
+	again := callTool(t, session, "delete_app", map[string]any{"collector": "demo", "name": "deletable"})
+	if again.IsError {
+		t.Fatalf("second delete_app reported an error: %s", contentText(t, again))
+	}
+	if text := contentText(t, again); !strings.Contains(text, "already gone") {
+		t.Errorf("second delete_app = %q, want it to say the app was already gone", text)
+	}
+}
+
+func TestDeleteAppReportsCleanupOfAnAlreadyAbsentApp(t *testing.T) {
+	e := newEndpoint(t, false)
+	session := e.connect(t, e.userKey(t, e.admin.ID, "mcp"))
+
+	// The fixture's app store exists without a stored definition, so this
+	// delete reports the app as absent while still clearing its exact refs.
+	if err := e.users.GrantAccess(t.Context(), e.admin.ID, usersvc.AppAccess{
+		CollectorName: "demo",
+		AppName:       "myapp",
+	}); err != nil {
+		t.Fatalf("grant access: %v", err)
+	}
+	notifierID, err := e.notify.Add(t.Context(), domain.System{}, notifysvc.AddNotifierRequest{
+		UserID: e.admin.ID,
+		Name:   "refs",
+		Type:   "test",
+		Config: "{}",
+	})
+	if err != nil {
+		t.Fatalf("add notifier: %v", err)
+	}
+	if err := e.notify.SetSubscriptions(t.Context(), domain.System{}, notifierID, []notifysvc.Subscription{
+		{CollectorName: "demo", AppName: "myapp"},
+	}); err != nil {
+		t.Fatalf("set subscriptions: %v", err)
+	}
+
+	res := callTool(t, session, "delete_app", map[string]any{"collector": "demo", "name": "myapp"})
+	if res.IsError {
+		t.Fatalf("delete_app reported an error: %s", contentText(t, res))
+	}
+	text := contentText(t, res)
+	if !strings.Contains(text, "already gone") {
+		t.Errorf("delete_app = %q, want it to say the app was already gone", text)
+	}
+	if !strings.Contains(text, "Removed 1 subscription and 1 access grant.") {
+		t.Errorf("delete_app = %q, want the removed reference counts", text)
+	}
+	subs, err := e.notify.GetSubscriptions(t.Context(), domain.System{}, notifierID)
+	if err != nil {
+		t.Fatalf("get subscriptions: %v", err)
+	}
+	if len(subs) != 0 {
+		t.Fatalf("subscriptions after delete = %+v, want the exact one removed", subs)
+	}
+}
+
+func TestDeleteAppNeedsPermission(t *testing.T) {
+	e := newEndpoint(t, false)
+	admin := e.connect(t, e.userKey(t, e.admin.ID, "mcp"))
+	created := callTool(t, admin, "create_app", map[string]any{
+		"collector": "demo", "name": "guarded", "url": "http://127.0.0.1:1/healthz",
+	})
+	if created.IsError {
+		t.Fatalf("create_app reported an error: %s", contentText(t, created))
+	}
+
+	stranger, err := e.auth.Register(t.Context(), authsvc.RegisterRequest{Username: "bob", Password: "secret"})
+	if err != nil {
+		t.Fatalf("register stranger: %v", err)
+	}
+	session := e.connect(t, e.userKey(t, stranger.ID, "bob"))
+
+	res := callTool(t, session, "delete_app", map[string]any{"collector": "demo", "name": "guarded"})
+	if !res.IsError {
+		t.Fatal("delete_app succeeded without permission")
+	}
+	if text := contentText(t, res); !strings.Contains(text, "not allowed") {
+		t.Errorf("delete_app error = %q, want a permission refusal", text)
+	}
+	raw, err := e.panelSvc.FetchCollectorConfig(t.Context(), "demo")
+	if err != nil {
+		t.Fatalf("fetch config: %v", err)
+	}
+	if !strings.Contains(raw, "guarded") {
+		t.Fatal("the app was removed despite the permission refusal")
+	}
+}
+
+func TestNoAuthDemoReadsButCannotDelete(t *testing.T) {
+	e := newEndpoint(t, true)
+	session := connect(t, e.url, nil)
+
+	res := callTool(t, session, "delete_app", map[string]any{"collector": "demo", "name": "myapp"})
+	if !res.IsError {
+		t.Fatal("delete_app succeeded on a no-auth demo panel")
+	}
+	if text := contentText(t, res); !strings.Contains(text, "demo mode") {
+		t.Errorf("delete_app error = %q, want it to name demo mode", text)
+	}
+}
+
 func TestNoAuthDemoReadsButCannotCreate(t *testing.T) {
 	e := newEndpoint(t, true)
 	// No API key: the demo has no keys to check.
@@ -356,10 +484,20 @@ type endpoint struct {
 	url      string
 	panelSvc *panelsvc.Service
 	auth     *authsvc.Service
+	users    *usersvc.Service
+	notify   *notifysvc.Service
 	admin    domain.User
 	groupID  int64
 	logID    int64
 	panel    *spyPanel
+}
+
+type mcpTestNotifier struct{}
+
+func (mcpTestNotifier) Type() string { return "test" }
+func (mcpTestNotifier) Name() string { return "test" }
+func (mcpTestNotifier) Notify(notifysvc.Notification) error {
+	return nil
 }
 
 // newEndpoint builds the panel services, the panel's own mux, and the MCP
@@ -398,6 +536,7 @@ func newEndpoint(t *testing.T, noAuth bool) *endpoint {
 	notifierFactories := map[string]notifysvc.FromRawJSON{
 		"telegram": telegram.FromRawJSON,
 		"ntfy":     ntfy.FromRawJSON,
+		"test":     func(_, _ string) (notifysvc.Notifier, error) { return mcpTestNotifier{}, nil },
 		"forgejo": func(name, config string) (notifysvc.Notifier, error) {
 			return forgejonotify.New(name, config, forgejoCache)
 		},
@@ -411,7 +550,7 @@ func newEndpoint(t *testing.T, noAuth bool) *endpoint {
 	}); err != nil {
 		t.Fatalf("seed log: %v", err)
 	}
-	e := &endpoint{panelSvc: panelSvc, auth: auth, admin: admin}
+	e := &endpoint{panelSvc: panelSvc, auth: auth, users: users, notify: notifySvc, admin: admin}
 	e.groupID, e.logID = seedIDs(t, panelSvc, admin.ID)
 
 	panels := panel.InitMux(panelSvc, auth)
