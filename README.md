@@ -12,7 +12,7 @@ Demo: [tracer.naqel.com](https://tracer.naqel.com) &middot; Landing: [naqerl.com
 
 - **One-command install** &mdash; `curl ... | sudo bash` gets you a running panel and collector
 - **Multi-user & role-based access** &mdash; admin and regular user roles with per-app access control, session-based auth with secure cookies
-- **Telegram & ntfy.sh notifications** &mdash; per-user notifier configuration, enable/disable without deleting, multiple notifiers per user
+- **Telegram & ntfy.sh notifications** &mdash; per-user notifier configuration with wildcard subscriptions that also carry resource, uptime and lifecycle alerts; enable/disable without deleting, multiple notifiers per user
 - **Resource monitoring** &mdash; collects CPU, RAM, and disk usage from each collector; real-time status on the dashboard
 - **API access for agents** &mdash; collector API keys for machine-to-machine auth, per-user API keys for scripted access, both with per-key revocation
 - **MCP server for AI agents** &mdash; the panel serves a Model Context Protocol endpoint at `/mcp`, so Claude Desktop, Cursor and MCP Inspector can query it as read-only tools (plus app-creation and app-deletion tools) using a per-user API key
@@ -195,7 +195,13 @@ collect its logs, a health check to watch it, or both. `health_type` is `http` (
 `command`; an HTTP check takes `url` and `expected_status`, while a command check takes `command`,
 an optional `expect` Go regexp, and `expected_exit` (comma-separated codes, default `0`). `interval`
 sets how often the check runs (default `30s`), and `alert_delay` (a Go duration such as `5m`, default
-`0s`) holds an uptime alert back until the app has been down that long. It is refused when the panel
+`0s`) holds an uptime alert back until the app has been down that long. `timeout` (a Go duration up to
+`60s`, default `5s`) bounds each probe; for HTTP checks `attempts` (`1`–`10`, default `3`) and
+`retry_interval` (default `1s`, shorter than the timeout) tune the retries. Empty fields use the
+collector's defaults, and a command check takes only `timeout`. It is refused when the panel runs with
+`-no-auth` (demo mode), and otherwise needs a user who may modify that collector. Everything else
+reads only.
+
 runs with `-no-auth` (demo mode), and otherwise needs a user who may modify that collector.
 
 `delete_app` removes an app's definition, its store at
