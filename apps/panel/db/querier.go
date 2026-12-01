@@ -35,6 +35,8 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	// User API key queries (LLM compatibility)
 	CreateUserAPIKey(ctx context.Context, arg CreateUserAPIKeyParams) (UserApiKey, error)
+	DeleteAppAccess(ctx context.Context, arg DeleteAppAccessParams) (int64, error)
+	DeleteAppSubscriptions(ctx context.Context, arg DeleteAppSubscriptionsParams) (int64, error)
 	DeleteCollectorAPIKey(ctx context.Context, id int64) (int64, error)
 	DeleteExpiredSessions(ctx context.Context, expiresAt int64) error
 	// Delete a log group by ID

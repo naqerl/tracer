@@ -83,6 +83,11 @@ type createAppInput struct {
 	AlertDelay     string `json:"alert_delay,omitempty" jsonschema:"how long the app must stay down before an uptime alert is sent, e.g. 5m (default 0s: alert immediately)"`
 }
 
+type deleteAppInput struct {
+	Collector string `json:"collector" jsonschema:"collector name, as returned by list_collectors"`
+	Name      string `json:"name" jsonschema:"app name, as returned by list_apps"`
+}
+
 type createNotifierInput struct {
 	Type      string `json:"type" jsonschema:"notifier type: ntfy, telegram or forgejo"`
 	Name      string `json:"name" jsonschema:"name for the new notifier"`
@@ -145,6 +150,8 @@ func (s *Server) registerTools() {
 		s.getLog)
 	addTool(s.server, createAppTool(),
 		s.createApp)
+	addTool(s.server, deleteAppTool(),
+		s.deleteApp)
 	addTool(s.server, createNotifierTool(),
 		s.createNotifier)
 	addTool(s.server, listNotifierSubscriptionsTool(),
@@ -206,6 +213,20 @@ func createAppTool() *mcpsdk.Tool {
 			"and can require an output regexp (expect) and one or more expected_exit codes. The collector resolves the log " +
 			"format when a service is given. Not available on a panel that runs without authentication (demo mode), and " +
 			"requires permission to modify the collector.",
+		Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}
+}
+
+// deleteAppTool returns the app-deletion tool. It removes the definition, the
+// stored logs and the exact notifier/access references for that app.
+func deleteAppTool() *mcpsdk.Tool {
+	destructive := true
+	return &mcpsdk.Tool{
+		Name: "delete_app",
+		Description: "Delete an app from a collector. This removes its definition, its stored logs and uptime history, " +
+			"and its exact notifier subscriptions and access grants; wildcard rows are kept. The call is " +
+			"idempotent. Not available on a panel that runs without authentication (demo mode), and requires " +
+			"permission to modify the collector.",
 		Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}
 }
@@ -396,6 +417,45 @@ func (s *Server) createApp(ctx context.Context, req *mcpsdk.CallToolRequest, in 
 		return nil, nil, fmt.Errorf("could not create the app: %w", err)
 	default:
 		return textResult(fmt.Sprintf("Created app %q on collector %q. Read it with get_app, or pass a service or URL to monitor another.", name, in.Collector)), nil, nil
+	}
+}
+
+func (s *Server) deleteApp(ctx context.Context, req *mcpsdk.CallToolRequest, in deleteAppInput) (*mcpsdk.CallToolResult, any, error) {
+	if s.deps.NoAuth {
+		return nil, nil, errors.New("deleting apps is not allowed on this panel: it runs without authentication (demo mode)")
+	}
+	user, err := s.caller(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowed, err := s.canModify(ctx, user, in.Collector)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !allowed {
+		return nil, nil, fmt.Errorf("you are not allowed to delete apps from collector %q", in.Collector)
+	}
+
+	name := strings.TrimSpace(in.Name)
+	result, err := s.deps.Service.DeleteCollectorApp(ctx, in.Collector, name)
+	switch {
+	case errors.Is(err, panelsvc.ErrCollectorNotFound):
+		return nil, nil, fmt.Errorf("collector %q not found", in.Collector)
+	case err != nil:
+		return nil, nil, fmt.Errorf("could not delete the app: %w", err)
+	default:
+		subscriptionWord, accessWord := "subscriptions", "access grants"
+		if result.Subscriptions == 1 {
+			subscriptionWord = "subscription"
+		}
+		if result.AccessGrants == 1 {
+			accessWord = "access grant"
+		}
+		removedRefs := fmt.Sprintf("Removed %d %s and %d %s.", result.Subscriptions, subscriptionWord, result.AccessGrants, accessWord)
+		if !result.Removed {
+			return textResult(fmt.Sprintf("App %q on collector %q was already gone. %s", name, in.Collector, removedRefs)), nil, nil
+		}
+		return textResult(fmt.Sprintf("Deleted app %q from collector %q. %s", name, in.Collector, removedRefs)), nil, nil
 	}
 }
 

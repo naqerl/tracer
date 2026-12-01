@@ -63,3 +63,7 @@ WHERE n.enabled = 1 AND (
     (ns.collector_name = sqlc.arg(collector_name) AND ns.app_name = '*') OR
     (ns.collector_name = '*' AND ns.app_name = '*')
 );
+
+-- name: DeleteAppSubscriptions :execrows
+DELETE FROM notifier_subscription
+WHERE collector_name = ? AND app_name = ?;

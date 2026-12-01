@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- The panel and MCP gain a real app delete: `DELETE /panel/collectors/{collector}/apps/{app}` removes the app's definition, its store at `<dataDir>/collectors/<collector>/apps/<name>.db` (logs, lifecycle rows and health history included) and the exact notifier subscriptions and access grants for that collector/app while leaving wildcard rows alone. The new destructive `delete_app` MCP tool reports whether the app was removed or already gone and how many subscriptions and grants went with it. Deletion is idempotent: a second call writes no config, pushes nothing and sends no notification, and a retired app's last in-flight health/log events are logged at debug level instead of appearing as panel errors.
+
 ### Fixed
 - Uptime checks no longer fail on a connection that the edge closed while idle. The collector's HTTP checker now opens a fresh TCP and TLS connection for every attempt (HTTP/1.1, keep-alives disabled), retries a probe up to 3 times 1 s apart with a 5 s timeout, and treats a probe as down only when every attempt fails or returns an unexpected status. A failed probe is logged once with all attempt errors instead of silently recording a down. This removes the one-failed-probe-per-interval blips behind the uptime down/up flapping through Cloudflare — `tracer@lab` had 8 × 30 s periods in 24 h, reproduced as a reused connection that timed out after 5 s while a fresh connection answered in ~200 ms. `attempts` (1–10), `retry_interval` and `timeout` can be set in the health params.
 - Editing an app from the panel no longer drops its `alert_delay`: `updateApp` parsed the delay and passed it to `CheckUptime` but then saved the health check without it, so any edit reset the timer to `0s`. A recovery notification is also sent only for a down that was actually notified, so a blip held back by `alert_delay` no longer emits a bare `down -> up` message.

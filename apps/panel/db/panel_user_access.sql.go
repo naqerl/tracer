@@ -9,6 +9,24 @@ import (
 	"context"
 )
 
+const deleteAppAccess = `-- name: DeleteAppAccess :execrows
+DELETE FROM access_policy
+WHERE collector_name = ? AND app_name = ?
+`
+
+type DeleteAppAccessParams struct {
+	CollectorName string
+	AppName       string
+}
+
+func (q *Queries) DeleteAppAccess(ctx context.Context, arg DeleteAppAccessParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAppAccess, arg.CollectorName, arg.AppName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const findUserAccessPolicy = `-- name: FindUserAccessPolicy :many
 
 SELECT collector_name, app_name FROM access_policy

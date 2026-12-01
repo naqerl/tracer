@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"tracer/apps/panel/internal/dbmanager"
 	"tracer/apps/panel/internal/domain"
 	"tracer/apps/panel/internal/services/auth"
 	"tracer/apps/panel/internal/services/ingest"
@@ -280,6 +282,10 @@ func (h *handler) handleLog(ctx context.Context, collector, app string, entry ty
 	}
 
 	logID, err := h.ingestService.StoreLog(ctx, req)
+	if errors.Is(err, dbmanager.ErrDBNotFound) {
+		slog.Debug("Dropped log for deleted app", "collector", req.CollectorName, "app", req.AppName)
+		return
+	}
 	if err != nil {
 		slog.Error("Failed to store log", "error", err, "collector", req.CollectorName, "app", req.AppName)
 		return
@@ -333,6 +339,10 @@ func (h *handler) handleHealth(ctx context.Context, collector string, evt types.
 	}
 
 	if err := h.ingestService.SaveHealthPeriod(ctx, req); err != nil {
+		if errors.Is(err, dbmanager.ErrDBNotFound) {
+			slog.Debug("Dropped health event for deleted app", "collector", collector, "app", evt.App)
+			return
+		}
 		slog.Error("Failed to store health event", "error", err, "collector", collector, "app", evt.App)
 		return
 	}

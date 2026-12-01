@@ -342,41 +342,68 @@ func (s *Service) SaveCollectorConfig(ctx context.Context, collectorName, config
 	return nil
 }
 
-// DeleteCollectorApp removes an app from the collector's stored config and
-// deletes its retained database so it stops appearing in dashboards.
-func (s *Service) DeleteCollectorApp(ctx context.Context, collectorName, appName string) error {
+// DeleteAppResult reports what deleting an app removed.
+type DeleteAppResult struct {
+	Removed       bool
+	AccessGrants  int64
+	Subscriptions int64
+}
+
+// DeleteCollectorApp removes an app's definition, its store with all logs and
+// health history, and its exact panel references. The config write is the
+// commit point: it stops the collector's checks and is followed by the store
+// and panel cleanup, all of which are safe to retry.
+func (s *Service) DeleteCollectorApp(ctx context.Context, collectorName, appName string) (DeleteAppResult, error) {
 	if err := domain.ValidateCollectorName(collectorName); err != nil {
-		return fmt.Errorf("invalid collector name: %w", err)
+		return DeleteAppResult{}, fmt.Errorf("invalid collector name: %w", err)
 	}
 	if err := domain.ValidateAppName(appName); err != nil {
-		return fmt.Errorf("invalid app name: %w", err)
+		return DeleteAppResult{}, fmt.Errorf("invalid app name: %w", err)
+	}
+
+	exists, err := s.CollectorExists(collectorName)
+	if err != nil {
+		return DeleteAppResult{}, fmt.Errorf("could not ensure collector existence: %w", err)
+	}
+	if !exists {
+		return DeleteAppResult{}, ErrCollectorNotFound
 	}
 
 	existing, err := s.FetchCollectorConfig(ctx, collectorName)
 	if err != nil {
-		return fmt.Errorf("could not load config: %w", err)
+		return DeleteAppResult{}, fmt.Errorf("could not load config: %w", err)
 	}
 
 	var cfg sharedtypes.CollectorConfig
 	if existing != "" {
 		if err := json.Unmarshal([]byte(existing), &cfg); err != nil {
-			return fmt.Errorf("invalid stored config: %w", err)
+			return DeleteAppResult{}, fmt.Errorf("invalid stored config: %w", err)
 		}
 	}
-	cfg.RemoveApp(appName)
-	updated, err := json.Marshal(&cfg)
-	if err != nil {
-		return fmt.Errorf("could not marshal config: %w", err)
-	}
-
-	if err := s.SaveCollectorConfig(ctx, collectorName, string(updated)); err != nil {
-		return fmt.Errorf("could not save config: %w", err)
+	_, removed := cfg.GetApp(appName)
+	if removed {
+		cfg.RemoveApp(appName)
+		updated, err := json.Marshal(&cfg)
+		if err != nil {
+			return DeleteAppResult{}, fmt.Errorf("could not marshal config: %w", err)
+		}
+		if err := s.SaveCollectorConfig(ctx, collectorName, string(updated)); err != nil {
+			return DeleteAppResult{}, fmt.Errorf("could not save config: %w", err)
+		}
 	}
 
 	if err := s.dbManager.DeleteAppDB(collectorName, appName); err != nil {
-		return fmt.Errorf("could not delete app database: %w", err)
+		return DeleteAppResult{}, fmt.Errorf("could not delete app database: %w", err)
 	}
-	return nil
+	refs, err := s.userSvc.DeleteAppInPanelDB(ctx, collectorName, appName)
+	if err != nil {
+		return DeleteAppResult{}, fmt.Errorf("could not delete panel references: %w", err)
+	}
+	return DeleteAppResult{
+		Removed:       removed,
+		AccessGrants:  refs.AccessGrants,
+		Subscriptions: refs.Subscriptions,
+	}, nil
 }
 
 // RenameApp renames an app within a collector: the collector config, the app

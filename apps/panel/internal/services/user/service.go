@@ -133,6 +133,41 @@ func (s *Service) RevokeAccess(ctx context.Context, userID int64, access AppAcce
 	})
 }
 
+// DeletedAppRefs reports the panel rows removed with an app.
+type DeletedAppRefs struct {
+	AccessGrants  int64
+	Subscriptions int64
+}
+
+// DeleteAppInPanelDB removes the exact collector/app references from access
+// policies and notifier subscriptions, leaving wildcard rows untouched.
+func (s *Service) DeleteAppInPanelDB(ctx context.Context, collectorName, appName string) (DeletedAppRefs, error) {
+	var refs DeletedAppRefs
+	err := s.handle.Write(ctx, func(tx db.DBTX) error {
+		queries := db.New(tx)
+		grants, err := queries.DeleteAppAccess(ctx, db.DeleteAppAccessParams{
+			CollectorName: collectorName,
+			AppName:       appName,
+		})
+		if err != nil {
+			return fmt.Errorf("could not delete app access: %w", err)
+		}
+		subscriptions, err := queries.DeleteAppSubscriptions(ctx, db.DeleteAppSubscriptionsParams{
+			CollectorName: collectorName,
+			AppName:       appName,
+		})
+		if err != nil {
+			return fmt.Errorf("could not delete app subscriptions: %w", err)
+		}
+		refs = DeletedAppRefs{AccessGrants: grants, Subscriptions: subscriptions}
+		return nil
+	})
+	if err != nil {
+		return DeletedAppRefs{}, err
+	}
+	return refs, nil
+}
+
 // RenameAppInPanelDB rewrites an app's references in access policies and
 // notifier subscriptions after the app is renamed.
 func (s *Service) RenameAppInPanelDB(ctx context.Context, collectorName, oldName, newName string) error {

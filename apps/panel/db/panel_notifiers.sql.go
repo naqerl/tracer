@@ -64,6 +64,24 @@ func (q *Queries) CreateNotifier(ctx context.Context, arg CreateNotifierParams) 
 	return i, err
 }
 
+const deleteAppSubscriptions = `-- name: DeleteAppSubscriptions :execrows
+DELETE FROM notifier_subscription
+WHERE collector_name = ? AND app_name = ?
+`
+
+type DeleteAppSubscriptionsParams struct {
+	CollectorName string
+	AppName       string
+}
+
+func (q *Queries) DeleteAppSubscriptions(ctx context.Context, arg DeleteAppSubscriptionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAppSubscriptions, arg.CollectorName, arg.AppName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteNotifier = `-- name: DeleteNotifier :exec
 DELETE FROM notifier
 WHERE id = ?
