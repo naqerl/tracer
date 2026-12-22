@@ -46,17 +46,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          API="${GITHUB_SERVER_URL:-https://git.naqerl.com}/api/v1/repos/${GITHUB_REPOSITORY}"
-          RELEASE_ID=$(curl -fsS -X POST "$API/releases" \
-            -H "Authorization: token $GH_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"$RELEASE_TAG\",\"name\":\"$RELEASE_TAG\",\"body\":\"Images:\n- ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-panel:$RELEASE_TAG\n- ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-demo:$RELEASE_TAG\"}" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-          for asset in bin/tracer-collector bin/tracer-panel bin/checksums.txt; do
-            curl -fsS -X POST "$API/releases/$RELEASE_ID/assets?name=$(basename "$asset")" \
+          if [ "${GITHUB_SERVER_URL:-}" = "https://github.com" ]; then
+            gh release create "$RELEASE_TAG" \
+              bin/tracer-collector bin/tracer-panel bin/checksums.txt \
+              --title "$RELEASE_TAG" \
+              --notes "Images:
+          - ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-panel:${{ github.ref_name }}
+          - ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-demo:${{ github.ref_name }}" \
+              --verify-tag
+          else
+            API="${GITHUB_SERVER_URL:-https://git.naqerl.com}/api/v1/repos/${GITHUB_REPOSITORY}"
+            RELEASE_ID=$(curl -fsS -X POST "$API/releases" \
               -H "Authorization: token $GH_TOKEN" \
-              -F "attachment=@$asset"
-          done
+              -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$RELEASE_TAG\",\"name\":\"$RELEASE_TAG\",\"body\":\"Images:\n- ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-panel:$RELEASE_TAG\n- ${{ env.REGISTRY }}/${{ env.OWNER }}/tracer-demo:$RELEASE_TAG\"}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+            for asset in bin/tracer-collector bin/tracer-panel bin/checksums.txt; do
+              curl -fsS -X POST "$API/releases/$RELEASE_ID/assets?name=$(basename "$asset")" \
+                -H "Authorization: token $GH_TOKEN" \
+                -F "attachment=@$asset"
+            done
+          fi
 
       - uses: docker/setup-buildx-action@v3
 
