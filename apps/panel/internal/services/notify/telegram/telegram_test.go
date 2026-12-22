@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -29,6 +30,11 @@ func TestParseConfig(t *testing.T) {
 			raw:  `{"token":"123:abc","chat_id":-1002639407388,"message_thread_id":3753}`,
 			want: Config{Token: "123:abc", ChatID: -1002639407388, MessageThreadID: 3753},
 		},
+		{
+			name: "with notification type and collector filters",
+			raw:  `{"token":" 123:abc ","chat_id":-1002639407388,"message_thread_id":3753,"notification_types":[" UPTIME "],"collectors":[" cyberpass ","office"]}`,
+			want: Config{Token: "123:abc", ChatID: -1002639407388, MessageThreadID: 3753, NotificationTypes: []string{"uptime"}, Collectors: []string{"cyberpass", "office"}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -37,7 +43,9 @@ func TestParseConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseConfig: %v", err)
 			}
-			if got != tt.want {
+			if got.Token != tt.want.Token || got.ChatID != tt.want.ChatID || got.MessageThreadID != tt.want.MessageThreadID ||
+				strings.Join(got.NotificationTypes, ",") != strings.Join(tt.want.NotificationTypes, ",") ||
+				strings.Join(got.Collectors, ",") != strings.Join(tt.want.Collectors, ",") {
 				t.Errorf("parseConfig = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -56,6 +64,8 @@ func TestParseConfigRejectsInvalid(t *testing.T) {
 		{name: "missing chat id", raw: `{"token":"123:abc"}`, want: "chat_id"},
 		{name: "negative thread id", raw: `{"token":"123:abc","chat_id":-100123,"message_thread_id":-1}`, want: "message_thread_id"},
 		{name: "thread id wrong type", raw: `{"token":"123:abc","chat_id":-100123,"message_thread_id":"3753"}`, want: "parse telegram config"},
+		{name: "unknown notification type", raw: `{"token":"123:abc","chat_id":-100123,"notification_types":["bogus"]}`, want: "unknown telegram notification type"},
+		{name: "empty collector filter", raw: `{"token":"123:abc","chat_id":-100123,"collectors":["  "]}`, want: "collector filter"},
 	}
 
 	for _, tt := range tests {
@@ -99,6 +109,9 @@ func TestNotifySendsMessageThreadIDWhenSet(t *testing.T) {
 					mu.Unlock()
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":42,"date":0,"chat":{"id":-1002639407388}}}`)
+				case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, `{"ok":true,"result":true}`)
 				default:
 					http.NotFound(w, r)
 				}
@@ -107,9 +120,9 @@ func TestNotifySendsMessageThreadIDWhenSet(t *testing.T) {
 
 			bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
 			if err != nil {
-				t.Fatalf("NewBotAPIWithAPIEndpoint: %v", err)
+				t.Fatalf("NewBotAPIWithClient: %v", err)
 			}
-			n := newNotifier("tg", bot, -1002639407388, tt.threadID)
+			n := newNotifier("tg", bot, Config{ChatID: -1002639407388, MessageThreadID: tt.threadID})
 
 			err = n.Notify(notify.Notification{
 				Type:          notify.TypeUptime,
@@ -142,6 +155,152 @@ func TestNotifySendsMessageThreadIDWhenSet(t *testing.T) {
 	}
 }
 
+func TestNotifyFiltersByTypeAndCollector(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"tracer","username":"tracer_bot"}}`)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			sends.Add(1)
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":42,"date":0,"chat":{"id":-1002639407388}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
+	if err != nil {
+		t.Fatalf("NewBotAPIWithClient: %v", err)
+	}
+	n := newNotifier("tg", bot, Config{
+		ChatID:            -1002639407388,
+		MessageThreadID:   3753,
+		NotificationTypes: []string{"uptime"},
+		Collectors:        []string{"cyberpass", "office"},
+	})
+
+	tests := []struct {
+		name string
+		n    notify.Notification
+		want bool
+	}{
+		{
+			name: "cyberpass uptime",
+			n:    notify.Notification{Type: notify.TypeUptime, CollectorName: "cyberpass", AppName: "backend-production", Payload: notify.UptimeEntry{Status: "down", Previous: "up"}},
+			want: true,
+		},
+		{
+			name: "office uptime",
+			n:    notify.Notification{Type: notify.TypeUptime, CollectorName: "office", AppName: "pg-replica", Payload: notify.UptimeEntry{Status: "up", Previous: "down"}},
+			want: true,
+		},
+		{
+			name: "lab uptime filtered",
+			n:    notify.Notification{Type: notify.TypeUptime, CollectorName: "lab", AppName: "barse", Payload: notify.UptimeEntry{Status: "down", Previous: "up"}},
+			want: false,
+		},
+		{
+			name: "cyberpass log alert filtered",
+			n:    notify.Notification{Type: notify.TypeAlert, CollectorName: "cyberpass", AppName: "backend-production", Payload: notify.LogEntry{Message: "boom"}},
+			want: false,
+		},
+		{
+			name: "office resource alert filtered",
+			n:    notify.Notification{Type: notify.TypeResource, CollectorName: "office", Payload: notify.ResourceEntry{Breached: []string{"cpu"}}},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := sends.Load()
+			if err := n.Notify(tt.n); err != nil {
+				t.Fatalf("Notify: %v", err)
+			}
+			sent := sends.Load() > before
+			if sent != tt.want {
+				t.Errorf("sent = %v, want %v", sent, tt.want)
+			}
+		})
+	}
+}
+
+func TestFromRawJSONWiresFilters(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"tracer","username":"tracer_bot"}}`)
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			sends.Add(1)
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":42,"date":0,"chat":{"id":-1002639407388}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
+	if err != nil {
+		t.Fatalf("NewBotAPIWithClient: %v", err)
+	}
+	original := newBotAPI
+	newBotAPI = func(string) (*tgbotapi.BotAPI, error) { return bot, nil }
+	t.Cleanup(func() { newBotAPI = original })
+
+	notifier, err := FromRawJSON("tg", `{"token":"123:abc","chat_id":-1002639407388,"message_thread_id":3753,"notification_types":["uptime"],"collectors":["cyberpass","office"]}`)
+	if err != nil {
+		t.Fatalf("FromRawJSON: %v", err)
+	}
+
+	if err := notifier.Notify(notify.Notification{Type: notify.TypeResource, CollectorName: "cyberpass", Payload: notify.ResourceEntry{Breached: []string{"cpu"}}}); err != nil {
+		t.Fatalf("Notify filtered type: %v", err)
+	}
+	if sends.Load() != 0 {
+		t.Fatalf("filtered notification was sent")
+	}
+	if err := notifier.Notify(notify.Notification{Type: notify.TypeUptime, CollectorName: "office", AppName: "pg-replica", Payload: notify.UptimeEntry{Status: "down", Previous: "up"}}); err != nil {
+		t.Fatalf("Notify matching: %v", err)
+	}
+	if sends.Load() != 1 {
+		t.Fatalf("sends = %d, want 1", sends.Load())
+	}
+}
+
+func TestValidateChecksChatAndThread(t *testing.T) {
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"tracer","username":"tracer_bot"}}`)
+		case strings.HasSuffix(r.URL.Path, "/sendChatAction"):
+			_ = r.ParseForm()
+			got = r.PostForm
+			_, _ = fmt.Fprint(w, `{"ok":true,"result":true}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
+	if err != nil {
+		t.Fatalf("NewBotAPIWithClient: %v", err)
+	}
+	n := newNotifier("tg", bot, Config{ChatID: -1002639407388, MessageThreadID: 3753})
+	if err := n.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if got.Get("chat_id") != "-1002639407388" || got.Get("message_thread_id") != "3753" || got.Get("action") != "typing" {
+		t.Errorf("sendChatAction payload = %v", got)
+	}
+}
+
 func TestNotifyReturnsTelegramError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -158,9 +317,9 @@ func TestNotifyReturnsTelegramError(t *testing.T) {
 
 	bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
 	if err != nil {
-		t.Fatalf("NewBotAPIWithAPIEndpoint: %v", err)
+		t.Fatalf("NewBotAPIWithClient: %v", err)
 	}
-	n := newNotifier("tg", bot, -1002639407388, 3753)
+	n := newNotifier("tg", bot, Config{ChatID: -1002639407388, MessageThreadID: 3753})
 	err = n.Notify(notify.Notification{Type: notify.TypeWelcome, Payload: "hello"})
 	if err == nil {
 		t.Fatal("expected error")

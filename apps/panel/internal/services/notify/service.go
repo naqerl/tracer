@@ -79,6 +79,11 @@ type Service struct {
 	factories map[string]FromRawJSON
 }
 
+// connectionValidator verifies a notifier can reach its configured destination.
+type connectionValidator interface {
+	Validate() error
+}
+
 // New creates a new notification service.
 func New(handle *dbmanager.DBHandle, userSvc *user.Service, appLister AppLister, factories map[string]FromRawJSON) *Service {
 	return &Service{
@@ -89,9 +94,9 @@ func New(handle *dbmanager.DBHandle, userSvc *user.Service, appLister AppLister,
 	}
 }
 
-// Add creates a notifier for the given actor, tests it by sending welcome
-// notification, then saves to DB. The notifier is only persisted if the
-// welcome notification succeeds. It returns the ID of the created notifier.
+// Add creates a notifier for the given actor after validating its connection
+// and sending a welcome notification when allowed, then saves it to the DB.
+// It returns the ID of the created notifier.
 func (s *Service) Add(ctx context.Context, actor domain.Actor, req AddNotifierRequest) (int64, error) {
 	if err := s.authorizeAccess(actor, req.UserID); err != nil {
 		return 0, err
@@ -105,6 +110,12 @@ func (s *Service) Add(ctx context.Context, actor domain.Actor, req AddNotifierRe
 	instance, err := factory(req.Name, req.Config)
 	if err != nil {
 		return 0, fmt.Errorf("could not create notifier instance: %w", err)
+	}
+
+	if validator, ok := instance.(connectionValidator); ok {
+		if err := validator.Validate(); err != nil {
+			return 0, fmt.Errorf("could not validate notifier connection: %w", err)
+		}
 	}
 
 	// 2. Send welcome notification - must succeed before saving to DB

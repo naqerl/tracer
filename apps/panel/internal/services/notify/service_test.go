@@ -3,6 +3,7 @@ package notify
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -14,6 +15,34 @@ import (
 
 	"tracer/apps/panel/internal/domain"
 )
+
+func TestAddRejectsInvalidConnection(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	userSvc := usersvc.NewService(db)
+	authSvc := authsvc.New(db, testutil.TestKeySecret(), bcrypt.MinCost)
+	admin, err := authSvc.Register(t.Context(), authsvc.RegisterRequest{Username: "admin", Password: "secret", IsAdmin: true})
+	if err != nil {
+		t.Fatalf("register admin: %v", err)
+	}
+
+	service := New(db, userSvc, testutil.NewTestDBManager(t), map[string]FromRawJSON{
+		"test": func(_, _ string) (Notifier, error) {
+			return &validatingNotifier{fakeNotifier: &fakeNotifier{}, err: errors.New("chat not found")}, nil
+		},
+	})
+	actor := domain.User{ID: admin.ID, Role: domain.RoleAdmin}
+	_, err = service.Add(t.Context(), actor, AddNotifierRequest{UserID: admin.ID, Name: "tg", Type: "test", Config: "{}"})
+	if err == nil || !strings.Contains(err.Error(), "chat not found") {
+		t.Fatalf("Add error = %v, want validation failure", err)
+	}
+	all, err := service.List(t.Context(), actor)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("notifier persisted after failed validation: %+v", all)
+	}
+}
 
 // TestGetSubscriptionOptions covers the collector/app candidates returned for
 // a notifier: admins see every pair with the subscribed ones flagged, and the
@@ -259,3 +288,10 @@ func TestListReturnsServiceTypes(t *testing.T) {
 		t.Fatalf("expected only user-alerts for non-admin, got %+v", own)
 	}
 }
+
+type validatingNotifier struct {
+	*fakeNotifier
+	err error
+}
+
+func (v *validatingNotifier) Validate() error { return v.err }
