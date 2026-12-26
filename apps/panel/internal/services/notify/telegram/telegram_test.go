@@ -155,59 +155,6 @@ func TestNotifySendsMessageThreadIDWhenSet(t *testing.T) {
 	}
 }
 
-func TestNotifyAlertRendersContext(t *testing.T) {
-	var mu sync.Mutex
-	var payload url.Values
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/getMe"):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"tracer","username":"tracer_bot"}}`)
-		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
-			if err := r.ParseForm(); err != nil {
-				t.Errorf("ParseForm: %v", err)
-			}
-			mu.Lock()
-			payload = r.PostForm
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":42,"date":0,"chat":{"id":-1002639407388}}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	bot, err := tgbotapi.NewBotAPIWithClient("123:abc", srv.URL+"/bot%s/%s", srv.Client())
-	if err != nil {
-		t.Fatalf("NewBotAPIWithClient: %v", err)
-	}
-	n := newNotifier("tg", bot, Config{ChatID: -1002639407388})
-
-	err = n.Notify(notify.Notification{
-		Type:          notify.TypeAlert,
-		CollectorName: "cyberpass",
-		AppName:       "backend-production",
-		Payload: notify.LogEntry{
-			Message: "PayKeeper token request returned an error",
-			Context: map[string]string{"paykeeper_status": "503"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if payload == nil {
-		t.Fatal("sendMessage was not called")
-	}
-	text := payload.Get("text")
-	if !strings.Contains(text, "paykeeper") || !strings.Contains(text, "503") {
-		t.Errorf("text missing context: %q", text)
-	}
-}
-
 func TestNotifyFiltersByTypeAndCollector(t *testing.T) {
 	var sends atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

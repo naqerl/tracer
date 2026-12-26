@@ -147,7 +147,6 @@ type issueData struct {
 	GroupID   int64
 	FirstLine string
 	Message   string
-	Context   string
 	LogURL    string
 }
 
@@ -171,7 +170,6 @@ func (n *Notifier) createIssue(notification notify.Notification) error {
 		GroupID:   log.GroupID,
 		FirstLine: first,
 		Message:   log.Message,
-		Context:   notify.FormatLogContext(log.Context),
 		LogURL:    log.LogURL,
 	}
 

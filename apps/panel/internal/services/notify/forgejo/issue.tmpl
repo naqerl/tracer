@@ -11,20 +11,11 @@
 ```
 {{ .Message }}
 ```
-{{- if .Context }}
-
-**Context:**
-
-{{ .Context }}{{- end }}
 {{- if .LogURL }}
 
 [view log]({{ .LogURL }}){{- end }}
 {{- end -}}
 
 {{- define "comment" -}}
-This error re-occurred{{- if .LogURL }} — [view log]({{ .LogURL }}){{- end }}.{{ if .Context }}
-
-**Context:**
-
-{{ .Context }}{{ end }}
+This error re-occurred{{- if .LogURL }} — [view log]({{ .LogURL }}){{- end }}.
 {{- end -}}
