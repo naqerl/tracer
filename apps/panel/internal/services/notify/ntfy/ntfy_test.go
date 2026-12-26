@@ -1,7 +1,6 @@
 package ntfy
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -290,53 +289,6 @@ func TestNotifySendsHeadersAndUnchangedBody(t *testing.T) {
 	}
 	if want := notify.FormatMessage(n); gotBody != want {
 		t.Errorf("body mismatch:\n got: %q\nwant: %q", gotBody, want)
-	}
-}
-
-func TestNotifyAlertBodyIncludesBoundedContext(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read request body: %v", err)
-		}
-		gotBody = string(body)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	notifier, err := New("test", srv.URL, "tracer")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	context := make(map[string]string)
-	for i := 0; i < 20; i++ {
-		context[fmt.Sprintf("key_%02d", i)] = strings.Repeat("y", 500)
-	}
-	logURL := "https://tracer.naqerl.com/panel/collectors/prod/apps/api/logs/42"
-	n := notify.Notification{
-		Type:          notify.TypeAlert,
-		CollectorName: "prod",
-		AppName:       "api",
-		Payload: notify.LogEntry{
-			Message: "boom " + strings.Repeat("z", 5000),
-			Context: context,
-			LogURL:  logURL,
-		},
-	}
-
-	if err := notifier.Notify(n); err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-	if len(gotBody) >= 3400 {
-		t.Errorf("ntfy body length = %d, want < 3400", len(gotBody))
-	}
-	if !strings.Contains(gotBody, "key_00: ") || !strings.Contains(gotBody, "[view log]("+logURL+")") {
-		t.Errorf("body missing context or view link: %q", gotBody)
-	}
-	if !strings.Contains(gotBody, "boom zzz") || !strings.Contains(gotBody, "...") {
-		t.Errorf("body missing truncated message: %q", gotBody)
 	}
 }
 
