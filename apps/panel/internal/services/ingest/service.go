@@ -1042,9 +1042,17 @@ func (s *Service) uptimeAlertDelay(ctx context.Context, collectorName, appName s
 // sendLogNotification sends a log-derived notification with its structured
 // LogEntry payload; notifiers render their own presentation.
 func (s *Service) sendLogNotification(req StoreLogRequest, typ notify.NotificationType, logID, groupID int64) {
+	var logContext map[string]string
+	if len(req.Entry.Extra) > 0 {
+		logContext = make(map[string]string, len(req.Entry.Extra))
+		for key, value := range req.Entry.Extra {
+			logContext[key] = value
+		}
+	}
 	log := notify.LogEntry{
 		Level:     req.Entry.Level,
 		Message:   req.Entry.Message,
+		Context:   logContext,
 		GroupID:   groupID,
 		LogID:     logID,
 		CreatedAt: req.Entry.Timestamp,

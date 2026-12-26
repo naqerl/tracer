@@ -1,9 +1,12 @@
 package notify
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestFormatMessageWithLog(t *testing.T) {
@@ -41,6 +44,93 @@ func TestFormatMessageLogWithoutURL(t *testing.T) {
 	want := "api@prod\n\n```\nboom\n```"
 	if got := FormatMessage(n); got != want {
 		t.Errorf("FormatMessage mismatch:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestFormatMessageLogWithContext(t *testing.T) {
+	n := Notification{
+		Type:          TypeAlert,
+		CollectorName: "prod",
+		AppName:       "api",
+		Payload: LogEntry{
+			Message: "PayKeeper token request returned an error",
+			Context: map[string]string{
+				"paykeeper_status": "503",
+				"paykeeper_body":   "upstream ``` unavailable",
+			},
+			LogURL: "https://panel/panel/collectors/prod/apps/api/logs/42",
+		},
+	}
+
+	want := "api@prod\n\n```\nPayKeeper token request returned an error\n```\n\n" +
+		"```\npaykeeper_body: upstream ''' unavailable\npaykeeper_status: 503\n```" +
+		"\n\n[view log](https://panel/panel/collectors/prod/apps/api/logs/42)"
+	if got := FormatMessage(n); got != want {
+		t.Errorf("FormatMessage mismatch:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestFormatLogContextBounds(t *testing.T) {
+	entries := make(map[string]string, maxContextEntries+4)
+	for i := 0; i < maxContextEntries+4; i++ {
+		key := fmt.Sprintf("key_%02d", i)
+		entries[key] = strings.Repeat("x", maxContextValueBytes*2)
+	}
+
+	got := FormatLogContext(entries)
+	if !strings.HasPrefix(got, "```\n") || !strings.HasSuffix(got, "\n```") {
+		t.Fatalf("expected fenced context block, got %q", got)
+	}
+	content := strings.TrimSuffix(strings.TrimPrefix(got, "```\n"), "\n```")
+	if len(content) > maxContextBytes {
+		t.Errorf("context content length = %d, want <= %d", len(content), maxContextBytes)
+	}
+	if !strings.Contains(content, "key_00: ") || !strings.Contains(content, "...") {
+		t.Errorf("expected truncated context lines, got %q", content)
+	}
+	if strings.Contains(content, "key_19") {
+		t.Errorf("expected later keys to be omitted, got %q", content)
+	}
+}
+
+func TestFormatLogContextEntryCapAndSuffix(t *testing.T) {
+	entries := make(map[string]string, maxContextEntries+4)
+	for i := 0; i < maxContextEntries+4; i++ {
+		entries[fmt.Sprintf("key_%02d", i)] = "v"
+	}
+
+	content := strings.TrimSuffix(strings.TrimPrefix(FormatLogContext(entries), "```\n"), "\n```")
+	lines := strings.Split(content, "\n")
+	if len(lines) != maxContextEntries+1 {
+		t.Fatalf("context lines = %d, want %d: %q", len(lines), maxContextEntries+1, content)
+	}
+	if lines[maxContextEntries] != "... (4 more)" {
+		t.Errorf("truncation suffix = %q, want %q", lines[maxContextEntries], "... (4 more)")
+	}
+	if strings.Contains(content, "key_16") {
+		t.Errorf("expected keys past the entry cap to be omitted, got %q", content)
+	}
+}
+
+func TestFormatLogContextUTF8AndEmpty(t *testing.T) {
+	if got := FormatLogContext(nil); got != "" {
+		t.Errorf("nil context = %q, want empty", got)
+	}
+	if got := FormatLogContext(map[string]string{}); got != "" {
+		t.Errorf("empty context = %q, want empty", got)
+	}
+
+	entries := map[string]string{
+		strings.Repeat("界", maxContextKeyBytes):   strings.Repeat("界", maxContextValueBytes*2),
+		strings.Repeat("語", maxContextValueBytes): strings.Repeat("語", maxContextValueBytes),
+	}
+	got := FormatLogContext(entries)
+	if !utf8.ValidString(got) {
+		t.Errorf("context splits a UTF-8 sequence: %q", got)
+	}
+	content := strings.TrimSuffix(strings.TrimPrefix(got, "```\n"), "\n```")
+	if len(content) > maxContextBytes {
+		t.Errorf("context content length = %d, want <= %d", len(content), maxContextBytes)
 	}
 }
 

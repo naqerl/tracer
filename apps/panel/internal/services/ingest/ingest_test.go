@@ -395,6 +395,51 @@ func TestStoreLogNotificationPayloadMapping(t *testing.T) {
 	}
 }
 
+func TestStoreLogNotificationCarriesContext(t *testing.T) {
+	mgr := testutil.NewTestDBManager(t)
+	ch := make(chan notify.Notification, 32)
+	cfg := &testIngestConfig{sampleRate: 1.0}
+	svc := New(mgr, ch, nil, cfg, nil)
+
+	if err := svc.RegisterCollector(t.Context(), RegisterCollectorRequest{
+		CollectorName: "test-collector",
+		Apps:          []string{"test-app"},
+	}); err != nil {
+		t.Fatalf("register collector: %v", err)
+	}
+
+	extra := map[string]string{
+		"paykeeper_status": "503",
+		"request_id":       "req-1",
+	}
+	if _, err := svc.StoreLog(t.Context(), StoreLogRequest{
+		CollectorName: "test-collector",
+		AppName:       "test-app",
+		Entry: types.LogEntry{
+			Level:     types.LevelError,
+			Message:   "PayKeeper token request returned an error",
+			Timestamp: time.Now(),
+			Extra:     extra,
+		},
+	}); err != nil {
+		t.Fatalf("store log: %v", err)
+	}
+	// Mutating the caller's map after StoreLog must not change the notification.
+	extra["paykeeper_status"] = "mutated"
+
+	ns := drainNotifications(ch)
+	if len(ns) != 1 || ns[0].Type != notify.TypeAlert {
+		t.Fatalf("expected one TypeAlert notification, got %+v", ns)
+	}
+	entry, ok := ns[0].Payload.(notify.LogEntry)
+	if !ok {
+		t.Fatalf("expected LogEntry payload, got %T", ns[0].Payload)
+	}
+	if len(entry.Context) != 2 || entry.Context["paykeeper_status"] != "503" || entry.Context["request_id"] != "req-1" {
+		t.Fatalf("unexpected alert context: %+v", entry.Context)
+	}
+}
+
 func TestRuntimeConfigDeltaChange(t *testing.T) {
 	ctx := context.Background()
 	mgr := testutil.NewTestDBManager(t)
