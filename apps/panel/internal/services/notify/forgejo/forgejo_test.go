@@ -174,6 +174,104 @@ func TestNotifyCommentsOnClosedIssue(t *testing.T) {
 	}
 }
 
+func TestNotifyIssueCarriesContextWithoutChangingTitleOrDedupe(t *testing.T) {
+	var createCalls int
+	var createTitle, createBody string
+	n := newTestNotifier(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/repos/x/barse/issues" && isIssueListRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/api/v1/repos/x/barse/issues" && r.Method == http.MethodPost:
+			createCalls++
+			var req struct {
+				Title string `json:"title"`
+				Body  string `json:"body"`
+			}
+			buf, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			_ = json.Unmarshal(buf, &req)
+			createTitle = req.Title
+			createBody = req.Body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number": 42, "html_url": "https://git.naqerl.com/x/barse/issues/42"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	alert := alertNotification()
+	entry := alert.Payload.(notify.LogEntry)
+	entry.Context = map[string]string{
+		"paykeeper_status": "503",
+		"request_id":       "req-1",
+	}
+	alert.Payload = entry
+
+	if err := n.Notify(alert); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("expected 1 create, got %d", createCalls)
+	}
+	if createTitle != "connection refused" {
+		t.Errorf("title changed when context was present: %q", createTitle)
+	}
+	wantBody := "**App:** api\n**Collector:** prod\n**Group ID:** 7\n**Message hash:** `" +
+		messageHash(entry.Message) + "`\n\n```\nconnection refused\nsecond line\n```\n\n" +
+		"**Context:**\n\n```\npaykeeper_status: 503\nrequest_id: req-1\n```\n\n" +
+		"[view log](https://panel.example.com/panel/collectors/prod/apps/api/logs/groups/7)"
+	if createBody != wantBody {
+		t.Errorf("body mismatch:\n got %q\nwant %q", createBody, wantBody)
+	}
+
+	// A repeat with different context must still be deduped by message/title.
+	entry.Context = map[string]string{"request_id": "req-2"}
+	alert.Payload = entry
+	if err := n.Notify(alert); err != nil {
+		t.Fatalf("repeat Notify: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("context changed dedupe: got %d creates", createCalls)
+	}
+}
+
+func TestNotifyCommentCarriesContext(t *testing.T) {
+	var commentBody string
+	n := newTestNotifier(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/repos/x/barse/issues" && isIssueListRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"number":5,"html_url":"https://git.naqerl.com/x/barse/issues/5","title":"connection refused","state":"closed"}]`))
+		case r.URL.Path == "/api/v1/repos/x/barse/issues/5/comments" && r.Method == http.MethodPost:
+			var req struct {
+				Body string `json:"body"`
+			}
+			buf, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			_ = json.Unmarshal(buf, &req)
+			commentBody = req.Body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":1}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	alert := alertNotification()
+	entry := alert.Payload.(notify.LogEntry)
+	entry.Context = map[string]string{"error": "timeout"}
+	alert.Payload = entry
+
+	if err := n.Notify(alert); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	want := "This error re-occurred — [view log](https://panel.example.com/panel/collectors/prod/apps/api/logs/groups/7).\n\n**Context:**\n\n```\nerror: timeout\n```"
+	if commentBody != want {
+		t.Errorf("comment body mismatch:\n got %q\nwant %q", commentBody, want)
+	}
+}
+
 func TestNotifyIgnoresIssueFromOtherRepo(t *testing.T) {
 	var createCalls int
 	// The list-issues endpoint returns issues from this repo only; a match
